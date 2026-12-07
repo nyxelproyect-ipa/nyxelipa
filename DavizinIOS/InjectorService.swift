@@ -240,6 +240,7 @@ class InjectorService {
             patch: deviceVersion.patch,
             build: NyxelSupportPolicy.currentBuild
         )
+        NyxelActivityLog.record("DIAG writeToContainer relPath=\(relPath) pairingRequired=\(pairingRequired) bytes=\(data.count)")
         if pairingRequired {
             guard NixelAirLiftFileChannel.isAvailable else {
                 return ContainerWriteError(
@@ -249,11 +250,13 @@ class InjectorService {
                     ])
                 )
             }
+            NyxelActivityLog.record("DIAG AirLift write iniciando")
             switch NixelAirLiftFileChannel.write(data, toRelativePath: relPath, bundleID: bundleID) {
             case .success:
+                NyxelActivityLog.record("DIAG AirLift write OK")
                 return nil
             case .failure(let error):
-                NyxelActivityLog.record("AirLift write falló (\(relPath)): \(error.message)")
+                NyxelActivityLog.record("DIAG AirLift write falló (\(relPath)): \(error.message)")
                 return ContainerWriteError(airliftNote: "AirLift falló: \(error.message)", directError: error)
             }
         }
@@ -301,16 +304,20 @@ class InjectorService {
         let parentDir = (fullPath as NSString).deletingLastPathComponent
 
         let pairingRequired = requiresPairingTransportOnCurrentDevice()
+        NyxelActivityLog.record("DIAG readFromContainer relPath=\(relPath) pairingRequired=\(pairingRequired)")
 
         if pairingRequired {
             guard NixelAirLiftFileChannel.isAvailable else {
                 onFailure?("AirLift read omitido: falta pairing requerido")
                 return nil
             }
-            switch NixelAirLiftFileChannel.read(relativePath: relPath, bundleID: bundleID, container: container) {
+            NyxelActivityLog.record("DIAG AirLift read iniciando (sin container pre-resuelto)")
+            switch NixelAirLiftFileChannel.read(relativePath: relPath, bundleID: bundleID) {
             case .success(let data):
+                NyxelActivityLog.record("DIAG AirLift read OK bytes=\(data.count)")
                 return data
             case .failure(let error):
+                NyxelActivityLog.record("DIAG AirLift read falló: \(error.message)")
                 onFailure?(error.message)
                 return nil
             }
