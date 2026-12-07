@@ -156,7 +156,7 @@ jobs:
           DEVELOPMENT_TEAM="" \
           ONLY_ACTIVE_ARCH=NO \
           ALWAYS_SEARCH_USER_PATHS=NO \
-          BUILD_DIR=/tmp/davizin_build \
+          BUILD_DIR=/tmp/nyxel_build \
           LIBRARY_SEARCH_PATHS=/tmp/airlift \
           FRAMEWORK_SEARCH_PATHS=/tmp/airlift \
           build > /tmp/build.log 2>&1
@@ -164,7 +164,7 @@ jobs:
         set -e
 
         echo "=== Build completed. Checking for .app ==="
-        find /tmp/davizin_build -name "*.app" -type d 2>/dev/null || echo "No .app found"
+        find /tmp/nyxel_build -name "*.app" -type d 2>/dev/null || echo "No .app found"
 
         echo "=== Checking for errors in log ==="
         grep -i "error:" /tmp/build.log | head -20 || echo "No errors found"
@@ -183,7 +183,7 @@ jobs:
     - name: Build ExternalTunnel appex
       run: |
         set -euo pipefail
-        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        APP=$(find /tmp/nyxel_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
         if [ -z "$APP" ]; then echo "ERROR: No .app found"; exit 1; fi
 
         APPEX_DIR="$APP/PlugIns/ExternalTunnel.appex"
@@ -210,7 +210,7 @@ jobs:
 
     - name: Inject IPA build number into Info.plist
       run: |
-        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        APP=$(find /tmp/nyxel_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
         if [ -z "$APP" ]; then
           echo "ERROR: No .app found"
           exit 1
@@ -224,7 +224,7 @@ jobs:
     - name: Embed entitlements with ldid
       run: |
         brew install ldid
-        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        APP=$(find /tmp/nyxel_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
         if [ -z "$APP" ]; then
           echo "ERROR: No .app found"
           exit 1
@@ -245,7 +245,7 @@ jobs:
 
     - name: Create IPA
       run: |
-        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        APP=$(find /tmp/nyxel_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
         if [ -z "$APP" ]; then
           echo "ERROR: No .app found"
           exit 1
@@ -255,17 +255,17 @@ jobs:
         du -sh "$APP"
 
         mkdir -p /tmp/Payload
-        cp -r "$APP" /tmp/Payload/DavizinIOS.app
-        cd /tmp && zip -r "NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa" Payload/
+        cp -r "$APP" /tmp/Payload/NyxelIPA.app
+        cd /tmp && zip -r "NyxelIPA_build${GITHUB_RUN_NUMBER}.ipa" Payload/
 
-        ls -lh "/tmp/NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa"
-        unzip -l "/tmp/NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa" | head -20
+        ls -lh "/tmp/NyxelIPA_build${GITHUB_RUN_NUMBER}.ipa"
+        unzip -l "/tmp/NyxelIPA_build${GITHUB_RUN_NUMBER}.ipa" | head -20
 
     - name: Upload IPA
       uses: actions/upload-artifact@v4
       with:
-        name: NyxelExternal_27.2.0_build${{ github.run_number }}
-        path: /tmp/NyxelExternal_27.2.0_build${{ github.run_number }}.ipa
+        name: NyxelIPA_build${{ github.run_number }}
+        path: /tmp/NyxelIPA_build${{ github.run_number }}.ipa
         retention-days: 30
 
   build-admin:

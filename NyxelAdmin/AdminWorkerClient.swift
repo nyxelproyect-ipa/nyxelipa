@@ -160,8 +160,8 @@ private final class TrustedWorkerRedirectDelegate: NSObject, URLSessionTaskDeleg
 final class AdminWorkerClient {
     static let shared = AdminWorkerClient()
 
-    private let baseURL = URL(string: "https://dz.davidporfirio17.workers.dev")!
-    private let trustedHost = "dz.davidporfirio17.workers.dev"
+    private let baseURL = URL(string: "https://nyxel-keys.nyxelproyect.workers.dev")!
+    private let trustedHost = "nyxel-keys.nyxelproyect.workers.dev"
     private let session: URLSession
 
     private init() {
