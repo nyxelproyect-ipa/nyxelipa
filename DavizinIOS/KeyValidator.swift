@@ -114,7 +114,10 @@ class KeyValidator {
     }
 
     static func getAppBuild() -> String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        if let nyxelBuild = Bundle.main.object(forInfoDictionaryKey: "NyxelBuildNumber") as? String, !nyxelBuild.isEmpty {
+            return nyxelBuild
+        }
+        return Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
     }
 
     /// Añade identidad de instalación, build y sesión a cada solicitud sensible.
