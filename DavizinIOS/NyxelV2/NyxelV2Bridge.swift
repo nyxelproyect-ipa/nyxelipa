@@ -145,7 +145,7 @@ final class NyxelV2Bridge: ObservableObject {
                 // 2. Environment check — ¿se puede intentar inyectar?
                 // En iOS 27+ la detección por enumeración es poco fiable, así que
                 // se acepta el canal AirLift como entorno válido.
-                result.envOk = InjectorService.canAttemptInjection(for: self.selectedGame)
+                result.envOk = InjectorService.isBundleAvailable(for: self.selectedGame)
                 result.envDetail = result.envOk
                     ? "\(self.selectedGame == .freeFireMax ? "Free Fire MAX" : "Free Fire") listo"
                     : "Juego no instalado"
