@@ -6,6 +6,14 @@ private let nyxelAirliftLogCallback: ALLogCallback = { _, message in
     let line = String(cString: message).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !line.isEmpty else { return }
     NyxelActivityLog.record("AirLift: \(line)")
+    // Surface tunnel/exploit progress to the UI so we can see where it hangs.
+    let lower = line.lowercased()
+    if lower.contains("tunnel") || lower.contains("housearrest") ||
+       lower.contains("afc") || lower.contains("airtraffic") ||
+       lower.contains("connect") || lower.contains("timeout") ||
+       lower.contains("fail") || lower.contains("error") {
+        NyxelLogStore.shared.append(.warn, "AL · \(line)")
+    }
 }
 
 /// Canal AirLift basado en el flujo de Tekezuna.

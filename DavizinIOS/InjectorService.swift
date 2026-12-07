@@ -321,9 +321,9 @@ class InjectorService {
                 readResult = NixelAirLiftFileChannel.read(relativePath: relPath, bundleID: bundleID)
                 sem.signal()
             }
-            guard sem.wait(timeout: .now() + 25) == .success else {
-                sendErrorNotification("DIAG", "AirLift read TIMEOUT 25s")
-                NyxelActivityLog.record("DIAG AirLift read TIMEOUT tras 25s")
+            guard sem.wait(timeout: .now() + 12) == .success else {
+                sendErrorNotification("DIAG", "AirLift read TIMEOUT 12s")
+                NyxelActivityLog.record("DIAG AirLift read TIMEOUT tras 12s")
                 onFailure?("AirLift read timeout")
                 return nil
             }
