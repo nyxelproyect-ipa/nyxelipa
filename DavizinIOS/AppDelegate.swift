@@ -47,7 +47,48 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             UserDefaults.standard.set(true, forKey: "nyxel_use_v2_ui")
         }
 
+        // Auto-pairing silencioso para iOS 27+: si no hay pairing record
+        // válido, publica el servicio PairableHost y deja que iOS auto-approve.
+        startSilentPairingIfNeeded()
+
         return true
+    }
+
+    /// Intenta generar un pairing record automáticamente, sin UI ni PIN.
+    /// En iOS 27 el PairableHost se auto-aprueba en self-pairing (el iPhone
+    /// confía en su propio servicio local). Si NO auto-aprueba, el PIN que
+    /// iOS muestre se registra en el log pero no bloquea el arranque.
+    private func startSilentPairingIfNeeded() {
+        // Solo necesario en iOS 27+.
+        guard NyxelSupportPolicy.requiresPairingTunnel(
+            major: NyxelDeviceInfo.versionTuple.major,
+            minor: NyxelDeviceInfo.versionTuple.minor,
+            patch: NyxelDeviceInfo.versionTuple.patch,
+            build: NyxelSupportPolicy.currentBuild
+        ) else { return }
+
+        // Si ya hay un record válido, no hacemos nada.
+        if NixelPairingRecordStore.shared.load(deviceID: "2424") != nil {
+            NyxelActivityLog.record("AUTO-PAIR: ya hay pairing record almacenado; skip")
+            return
+        }
+
+        NyxelActivityLog.record("AUTO-PAIR: no hay pairing record; iniciando PairableHost silencioso")
+        NyxelLogStore.shared.append(.info, "Auto-pair iniciando…")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            NixelPairingSession.shared.begin { state in
+                switch state {
+                case .ready(let name), .paired(let name):
+                    NyxelLogStore.shared.append(.info, "Auto-pair OK: \(name)")
+                case .failed(let detail):
+                    NyxelLogStore.shared.append(.warn, "Auto-pair falló: \(detail)")
+                case .pairingRequired(let detail):
+                    NyxelLogStore.shared.append(.warn, "Auto-pair pide PIN: \(detail)")
+                default:
+                    break
+                }
+            }
+        }
     }
 
     private func clearLegacyInjectionNotifications() {
