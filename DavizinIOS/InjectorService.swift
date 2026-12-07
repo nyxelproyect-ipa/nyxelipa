@@ -308,15 +308,32 @@ class InjectorService {
 
         if pairingRequired {
             guard NixelAirLiftFileChannel.isAvailable else {
+                sendErrorNotification("DIAG", "AirLift no disponible (sin pairing)")
                 onFailure?("AirLift read omitido: falta pairing requerido")
                 return nil
             }
+            sendErrorNotification("DIAG", "AirLift read iniciando: \((relPath as NSString).lastPathComponent)")
             NyxelActivityLog.record("DIAG AirLift read iniciando (sin container pre-resuelto)")
-            switch NixelAirLiftFileChannel.read(relativePath: relPath, bundleID: bundleID) {
+
+            let sem = DispatchSemaphore(value: 0)
+            var readResult: Result<Data, NixelAirLiftFileChannel.ChannelError>?
+            DispatchQueue.global(qos: .userInitiated).async {
+                readResult = NixelAirLiftFileChannel.read(relativePath: relPath, bundleID: bundleID)
+                sem.signal()
+            }
+            guard sem.wait(timeout: .now() + 25) == .success else {
+                sendErrorNotification("DIAG", "AirLift read TIMEOUT 25s")
+                NyxelActivityLog.record("DIAG AirLift read TIMEOUT tras 25s")
+                onFailure?("AirLift read timeout")
+                return nil
+            }
+            switch readResult! {
             case .success(let data):
+                sendErrorNotification("DIAG", "AirLift read OK \(data.count)b")
                 NyxelActivityLog.record("DIAG AirLift read OK bytes=\(data.count)")
                 return data
             case .failure(let error):
+                sendErrorNotification("DIAG", "AirLift read ERR: \(error.message)")
                 NyxelActivityLog.record("DIAG AirLift read falló: \(error.message)")
                 onFailure?(error.message)
                 return nil
