@@ -6,6 +6,12 @@ private let nyxelAirliftLogCallback: ALLogCallback = { _, message in
     let line = String(cString: message).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !line.isEmpty else { return }
     NyxelActivityLog.record("AirLift: \(line)")
+    // Detect expired pairing keys: iPhone rejected the stored record.
+    // Wipe it so the user can re-pair and retry.
+    if line.contains("TunnelFailurePairVerify") || line.contains("rejected pairing keys") {
+        NixelPairingRecordStore.shared.remove(deviceID: "2424")
+        NyxelLogStore.shared.append(.error, "Pairing expirado — ve a VPN › Vincular y repite el pairing")
+    }
     // Surface tunnel/exploit progress to the UI so we can see where it hangs.
     let lower = line.lowercased()
     if lower.contains("tunnel") || lower.contains("housearrest") ||
