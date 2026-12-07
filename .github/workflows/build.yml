@@ -1,0 +1,273 @@
+name: Build Nyxel External iOS
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: App a compilar
+        type: choice
+        required: true
+        default: nyxel
+        options:
+          - nyxel
+          - admin
+
+jobs:
+  build:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target != 'admin' }}
+    runs-on: macos-15
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Cache Rust target directory
+      uses: actions/cache@v4
+      with:
+        path: airlift-rust-core/target
+        key: rust-ios-${{ hashFiles('airlift-rust-core/Cargo.lock', 'airlift-rust-core/Cargo.toml', 'airlift-rust-core/src/**') }}
+        restore-keys: rust-ios-
+
+    - name: Build AirLiftFFI transport backend
+      run: |
+        set -euo pipefail
+        rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+        cargo build \
+          --manifest-path airlift-rust-core/Cargo.toml \
+          --release \
+          --target aarch64-apple-ios
+        cargo build \
+          --manifest-path airlift-rust-core/Cargo.toml \
+          --release \
+          --target aarch64-apple-ios-sim
+        test -f airlift-rust-core/target/aarch64-apple-ios/release/libairlift_ffi.a
+        test -f airlift-rust-core/target/aarch64-apple-ios-sim/release/libairlift_ffi.a
+        rm -rf /tmp/airlift /tmp/AirliftFFI.xcframework
+        mkdir -p /tmp/airlift
+        cp airlift-rust-core/target/aarch64-apple-ios/release/libairlift_ffi.a /tmp/airlift/
+        cp airlift-rust-core/include/airlift.h airlift-rust-core/include/module.modulemap /tmp/airlift/
+        xcodebuild -create-xcframework \
+          -library airlift-rust-core/target/aarch64-apple-ios/release/libairlift_ffi.a \
+          -headers airlift-rust-core/include \
+          -library airlift-rust-core/target/aarch64-apple-ios-sim/release/libairlift_ffi.a \
+          -headers airlift-rust-core/include \
+          -output /tmp/AirliftFFI.xcframework
+        cp -R /tmp/AirliftFFI.xcframework /tmp/airlift/
+
+    - name: Add kexploit and mcm_bridge files to Xcode project
+      run: |
+        gem install xcodeproj --no-document
+        ruby <<'RUBY'
+          require "xcodeproj"
+          project_path = "DavizinIOS.xcodeproj"
+          project = Xcodeproj::Project.open(project_path)
+          target = project.targets.find { |t| t.name == "DavizinIOS" }
+          raise "Target not found" unless target
+
+          davizin_group = project.main_group["DavizinIOS"] || project.main_group
+
+          # Add kexploit files
+          kexploit_group = davizin_group["kexploit"]
+          if kexploit_group.nil?
+            kexploit_group = davizin_group.new_group("kexploit", "kexploit")
+          end
+
+          Dir.glob("DavizinIOS/kexploit/*.{m,h,c}").sort.each do |file|
+            basename = File.basename(file)
+            next if kexploit_group.files.any? { |f| f.path == basename }
+            file_ref = kexploit_group.new_file(basename)
+            if file.end_with?(".m") || file.end_with?(".c")
+              target.add_file_references([file_ref])
+              puts "Added kexploit: #{basename}"
+            end
+          end
+
+          # Add mcm_bridge.m
+          mcm_file = davizin_group.files.find { |f| f.path.end_with?("mcm_bridge.m") }
+          if mcm_file.nil?
+            mcm_file = davizin_group.new_file("mcm_bridge.m")
+            target.add_file_references([mcm_file])
+            puts "Added mcm_bridge.m"
+          end
+
+          # Add NyxelV2 files
+          v2_group = davizin_group["NyxelV2"]
+          if v2_group.nil?
+            v2_group = davizin_group.new_group("NyxelV2", "NyxelV2")
+          end
+
+          v2_design_group = v2_group["Design"]
+          if v2_design_group.nil?
+            v2_design_group = v2_group.new_group("Design", "Design")
+          end
+
+          Dir.glob("DavizinIOS/NyxelV2/*.swift").sort.each do |file|
+            basename = File.basename(file)
+            next if v2_group.files.any? { |f| f.path == basename }
+            file_ref = v2_group.new_file(basename)
+            target.add_file_references([file_ref])
+            puts "Added NyxelV2: #{basename}"
+          end
+
+          Dir.glob("DavizinIOS/NyxelV2/Design/*.swift").sort.each do |file|
+            basename = File.basename(file)
+            next if v2_design_group.files.any? { |f| f.path == basename }
+            file_ref = v2_design_group.new_file(basename)
+            target.add_file_references([file_ref])
+            puts "Added NyxelV2/Design: #{basename}"
+          end
+
+          # Add NyxelV2/Resources (HTML, GLB, PNG)
+          v2_res_group = v2_group["Resources"]
+          if v2_res_group.nil?
+            v2_res_group = v2_group.new_group("Resources", "Resources")
+          end
+
+          Dir.glob("DavizinIOS/NyxelV2/Resources/*.{html,glb,png,jpg,json}").sort.each do |file|
+            basename = File.basename(file)
+            next if v2_res_group.files.any? { |f| f.path == basename }
+            file_ref = v2_res_group.new_file(basename)
+            target.resources_build_phase.add_file_reference(file_ref)
+            puts "Added NyxelV2/Resources: #{basename}"
+          end
+
+          project.save
+          puts "Project saved."
+        RUBY
+        ls -la DavizinIOS/kexploit/ DavizinIOS/mcm_bridge.*
+        ls -la DavizinIOS/NyxelV2/*.swift DavizinIOS/NyxelV2/Design/*.swift
+
+    - name: Build
+      run: |
+        set +e
+        xcodebuild \
+          -project DavizinIOS.xcodeproj \
+          -scheme DavizinIOS \
+          -configuration Release \
+          -sdk iphoneos \
+          -arch arm64 \
+          IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+          CODE_SIGN_IDENTITY="" \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGNING_ALLOWED=NO \
+          DEVELOPMENT_TEAM="" \
+          ONLY_ACTIVE_ARCH=NO \
+          ALWAYS_SEARCH_USER_PATHS=NO \
+          BUILD_DIR=/tmp/davizin_build \
+          LIBRARY_SEARCH_PATHS=/tmp/airlift \
+          FRAMEWORK_SEARCH_PATHS=/tmp/airlift \
+          build > /tmp/build.log 2>&1
+        status=$?
+        set -e
+
+        echo "=== Build completed. Checking for .app ==="
+        find /tmp/davizin_build -name "*.app" -type d 2>/dev/null || echo "No .app found"
+
+        echo "=== Checking for errors in log ==="
+        grep -i "error:" /tmp/build.log | head -20 || echo "No errors found"
+        echo "=== Linker diagnostics ==="
+        grep -n -A120 -B20 -E "Undefined symbols|duplicate symbol|ld:|clang: error" /tmp/build.log | tail -180 || true
+
+        if [ "$status" -ne 0 ]; then
+          echo "=== Build FAILED (status $status); emitting annotations ==="
+          grep -iE "error:|fatal error|undefined symbol" /tmp/build.log | grep -v "^ld: warning" | sort -u | head -30 | while IFS= read -r line; do
+            escaped=$(printf '%s' "$line" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/\n/%0A/g')
+            echo "::error::${escaped}"
+          done
+          exit "$status"
+        fi
+
+    - name: Build ExternalTunnel appex
+      run: |
+        set -euo pipefail
+        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        if [ -z "$APP" ]; then echo "ERROR: No .app found"; exit 1; fi
+
+        APPEX_DIR="$APP/PlugIns/ExternalTunnel.appex"
+        mkdir -p "$APPEX_DIR"
+
+        SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+
+        swiftc \
+          -target arm64-apple-ios16.0 \
+          -sdk "$SDK_PATH" \
+          -O \
+          -module-name ExternalTunnel \
+          -emit-executable \
+          -o "$APPEX_DIR/ExternalTunnel" \
+          -application-extension \
+          -Xlinker -e -Xlinker _NSExtensionMain \
+          -framework Foundation \
+          -framework NetworkExtension \
+          ExternalTunnel/PacketTunnelProvider.swift
+
+        cp ExternalTunnel/Info.plist "$APPEX_DIR/Info.plist"
+        echo "ExternalTunnel.appex built and embedded"
+        ls -la "$APPEX_DIR/"
+
+    - name: Inject IPA build number into Info.plist
+      run: |
+        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        if [ -z "$APP" ]; then
+          echo "ERROR: No .app found"
+          exit 1
+        fi
+        BUILD_NUM="${GITHUB_RUN_NUMBER}"
+        echo "Injecting NyxelBuildNumber=${BUILD_NUM} into $APP/Info.plist"
+        /usr/libexec/PlistBuddy -c "Delete :NyxelBuildNumber" "$APP/Info.plist" 2>/dev/null || true
+        /usr/libexec/PlistBuddy -c "Add :NyxelBuildNumber string ${BUILD_NUM}" "$APP/Info.plist"
+        /usr/libexec/PlistBuddy -c "Print :NyxelBuildNumber" "$APP/Info.plist"
+
+    - name: Embed entitlements with ldid
+      run: |
+        brew install ldid
+        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        if [ -z "$APP" ]; then
+          echo "ERROR: No .app found"
+          exit 1
+        fi
+        BINARY="$APP/$(defaults read "$APP/Info.plist" CFBundleExecutable)"
+        echo "Embedding entitlements into: $BINARY"
+        ldid -SDavizinIOS/DavizinIOS.entitlements "$BINARY"
+        echo "Entitlements embedded successfully"
+
+        # Also sign the Network Extension if present
+        TUNNEL_APPEX="$APP/PlugIns/ExternalTunnel.appex"
+        if [ -d "$TUNNEL_APPEX" ]; then
+          TUNNEL_BINARY="$TUNNEL_APPEX/$(defaults read "$TUNNEL_APPEX/Info.plist" CFBundleExecutable)"
+          echo "Embedding entitlements into tunnel: $TUNNEL_BINARY"
+          ldid -SExternalTunnel/ExternalTunnel.entitlements "$TUNNEL_BINARY"
+          echo "Tunnel entitlements embedded"
+        fi
+
+    - name: Create IPA
+      run: |
+        APP=$(find /tmp/davizin_build -name "*.app" -not -path "*/simulator/*" -type d | head -1)
+        if [ -z "$APP" ]; then
+          echo "ERROR: No .app found"
+          exit 1
+        fi
+
+        echo "Found app: $APP"
+        du -sh "$APP"
+
+        mkdir -p /tmp/Payload
+        cp -r "$APP" /tmp/Payload/DavizinIOS.app
+        cd /tmp && zip -r "NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa" Payload/
+
+        ls -lh "/tmp/NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa"
+        unzip -l "/tmp/NyxelExternal_27.2.0_build${GITHUB_RUN_NUMBER}.ipa" | head -20
+
+    - name: Upload IPA
+      uses: actions/upload-artifact@v4
+      with:
+        name: NyxelExternal_27.2.0_build${{ github.run_number }}
+        path: /tmp/NyxelExternal_27.2.0_build${{ github.run_number }}.ipa
+        retention-days: 30
+
+  build-admin:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'admin' }}
+    uses: ./.github/workflows/build-admin.yml
