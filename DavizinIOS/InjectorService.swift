@@ -534,6 +534,8 @@ class InjectorService {
             let udid = KeyValidator.getDeviceHWID()
             let body: [String: String] = ["key": key, "udid": udid]
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            // Firma de dispositivo (Secure Enclave): DESPUÉS de fijar el cuerpo.
+            NyxelDeviceSigner.signRequest(&request)
 
             let semaphore = DispatchSemaphore(value: 0)
             var result: Data?

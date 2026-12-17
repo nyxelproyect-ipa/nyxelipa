@@ -233,6 +233,7 @@ final class DavizinBridge {
         request.setValue(NyxelStringShield.contentTypeJSON, forHTTPHeaderField: "Content-Type")
         KeyValidator.applySecurityHeaders(to: &request)
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["key": key, "hwid": hwid, "mode": mode.id])
+        NyxelDeviceSigner.signRequest(&request)
         NyxelCertPinning.shared.session.dataTask(with: request) { [weak self] data, response, _ in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200 && ((try? JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any])?["success"] as? Bool == true)
             DispatchQueue.main.async {

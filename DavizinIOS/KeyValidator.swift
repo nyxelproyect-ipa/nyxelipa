@@ -250,6 +250,8 @@ class KeyValidator {
         ]
 
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        // Firma de dispositivo (Secure Enclave): va DESPUÉS de fijar el cuerpo.
+        NyxelDeviceSigner.signRequest(&request)
 
         NyxelActivityLog.record("KV: validacion build=\(appBuild) version=\(appVersion)\(isRetry ? " (reintento)" : "")")
 

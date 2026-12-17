@@ -33,6 +33,76 @@ async function sha256hex(s) {
   return [...d].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
+// ---------- Firma de dispositivo (Secure Enclave, ECDSA P-256) ----------
+// El cliente firma  `ts|path|sha256hex(body)`  con una clave P-256 que vive en el
+// Secure Enclave (no exportable). Aquí verificamos esa firma con su clave pública
+// (formato X9.63 de 65 bytes). Esto ancla cada request a un dispositivo físico real
+// y hace que la decisión de servir dependa del servidor, no de un booleano local.
+const SIG_WINDOW_MS = 120000; // ventana anti-replay (±2 min de desfase de reloj)
+
+function b64ToU8(s) {
+  const bin = atob(String(s || ''));
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+
+// Firma ECDSA DER (SEQUENCE{INTEGER r, INTEGER s}) → raw r||s de 64 bytes (lo que
+// espera WebCrypto para P-256). Devuelve null si el DER es inválido.
+function ecdsaDerToRaw(der) {
+  let i = 0;
+  if (der[i++] !== 0x30) return null;
+  let seqLen = der[i++];
+  if (seqLen & 0x80) { let n = seqLen & 0x7f; seqLen = 0; while (n--) seqLen = (seqLen << 8) | der[i++]; }
+  const readInt = () => {
+    if (der[i++] !== 0x02) return null;
+    let len = der[i++];
+    if (len & 0x80) { let n = len & 0x7f; len = 0; while (n--) len = (len << 8) | der[i++]; }
+    let v = der.slice(i, i + len); i += len;
+    while (v.length > 1 && v[0] === 0x00) v = v.slice(1);
+    return v;
+  };
+  const r = readInt(); if (!r || r.length > 32) return null;
+  const s = readInt(); if (!s || s.length > 32) return null;
+  const out = new Uint8Array(64);
+  out.set(r, 32 - r.length);
+  out.set(s, 64 - s.length);
+  return out;
+}
+
+async function ecdsaVerify(pubB64, sigB64, messageStr) {
+  try {
+    const pub = b64ToU8(pubB64);
+    if (pub.length !== 65 || pub[0] !== 0x04) return false; // X9.63 sin comprimir
+    const raw = ecdsaDerToRaw(b64ToU8(sigB64));
+    if (!raw) return false;
+    const key = await crypto.subtle.importKey('raw', pub, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, enc.encode(messageStr));
+  } catch { return false; }
+}
+
+// Verifica la firma de dispositivo de una request.
+// Devuelve { status, pub } donde status ∈ 'none' (no vino firmada) | 'bad'
+// (cabeceras incompletas o firma inválida) | 'stale' (fuera de ventana, posible
+// replay) | 'ok' (válida; `pub` es la clave pública del dispositivo).
+async function checkDeviceSig(req, rawBody, pathname) {
+  const pub = req.headers.get('x-nx-pk');
+  const sig = req.headers.get('x-nx-sig');
+  const ts  = req.headers.get('x-nx-ts');
+  if (!pub && !sig && !ts) return { status: 'none' };
+  if (!pub || !sig || !ts) return { status: 'bad' };
+  const tsn = parseInt(ts, 10);
+  if (!Number.isFinite(tsn) || Math.abs(now() - tsn) > SIG_WINDOW_MS) return { status: 'stale' };
+  const message = `${ts}|${pathname}|${await sha256hex(rawBody)}`;
+  return (await ecdsaVerify(pub, sig, message)) ? { status: 'ok', pub } : { status: 'bad' };
+}
+
+// Interruptor de activación gradual: por variable de entorno (wrangler) o por
+// config (panel). Mientras esté en false, las firmas se validan y vinculan pero
+// NO se exigen → despliegas los clientes firmados, miras telemetría, y luego
+// lo enciendes sin dejar a nadie fuera.
+const sigRequired = (env, cfg) => env.REQUIRE_DEVICE_SIG === '1' || !!(cfg && cfg.security && cfg.security.requireSig);
+
 // ---------- Tiempo: duración, periodos congelados y vencimiento ----------
 const durSec = r => r.durationSeconds || (r.days || 0) * 86400;
 const isOpen = p => p[1] == null;
@@ -118,11 +188,11 @@ const money = n => '$' + (Math.round((n || 0) * 100) / 100).toLocaleString('es-M
 // ---------- KV ----------
 async function getJSON(env, k) { const v = await env.KEYS.get(k); if (!v) return null; try { return JSON.parse(v); } catch { return null; } }
 const putJSON = (env, k, v, o) => env.KEYS.put(k, JSON.stringify(v), o);
-const CFG_DEFAULT = () => ({ whatsapp: '', notice: { on: false }, maintenance: { on: false, msg: '' }, pauseAll: { on: false }, freezes: [] });
+const CFG_DEFAULT = () => ({ whatsapp: '', notice: { on: false }, maintenance: { on: false, msg: '' }, pauseAll: { on: false }, freezes: [], security: { requireSig: false } });
 async function getCfg(env) {
   const c = (await getJSON(env, CFG)) || {};
   const d = CFG_DEFAULT();
-  return { ...d, ...c, maintenance: { ...d.maintenance, ...(c.maintenance || {}) }, pauseAll: { ...d.pauseAll, ...(c.pauseAll || {}) } };
+  return { ...d, ...c, maintenance: { ...d.maintenance, ...(c.maintenance || {}) }, pauseAll: { ...d.pauseAll, ...(c.pauseAll || {}) }, security: { ...d.security, ...(c.security || {}) } };
 }
 const putCfg = (env, c) => putJSON(env, CFG, c);
 async function putUdid(env, udid, u) {
@@ -195,11 +265,18 @@ async function createKeys(env, count, secs, o) {
 // ---------- API de la app ----------
 async function apiLogin(req, env, ctxw) {
   const ip = req.headers.get('cf-connecting-ip') || '0';
-  let b; try { b = await req.json(); } catch { return fail('BAD_REQUEST', 'Solicitud inválida', 400); }
+  const rawBody = await req.text();
+  let b; try { b = JSON.parse(rawBody); } catch { return fail('BAD_REQUEST', 'Solicitud inválida', 400); }
+  const sig = await checkDeviceSig(req, rawBody, new URL(req.url).pathname);
   const key = normKey(b.key), udid = normUdid(b.udid);
   if (!RE_KEY.test(key)) return fail('KEY_INVALID', 'Key no válida', 400);
   if (!RE_UDID.test(udid)) return fail('UDID_INVALID', 'UDID no válido', 400);
   const cfg = await getCfg(env);
+  const mustSign = sigRequired(env, cfg);
+  if (mustSign && sig.status !== 'ok') {
+    await ev(env, 'sig', `login sin firma válida (${sig.status}) · ${key} · ${ip}`);
+    return fail('SIGNATURE_REQUIRED', 'Este dispositivo no pudo firmar la solicitud de forma segura. Reinstala Nyxel.', 401, { sig_status: sig.status });
+  }
   if (cfg.maintenance.on) return fail('MAINTENANCE', cfg.maintenance.msg || 'Servidor en mantenimiento. Tu tiempo no corre mientras tanto.', 503);
   if (needsUpdate(cfg, b.build)) return fail('UPDATE_REQUIRED', cfg.app.msg || 'Hay una nueva versión de Nyxel. Actualiza para seguir usándola.', 426, { update_url: cfg.app.url || '', latest: cfg.app.latest || '' });
 
@@ -229,6 +306,26 @@ async function apiLogin(req, env, ctxw) {
     return fail('KEY_OTHER_DEVICE', 'Esta key ya está vinculada a otro dispositivo');
   }
 
+  // Vinculación de la clave del Secure Enclave. La clave privada no sale del chip,
+  // así que esto ata la licencia a ESTE dispositivo de forma que no se puede clonar
+  // ni mover —y, a diferencia del UDID (un string que el cliente manda), no se puede
+  // falsificar—. Llegados aquí, el UDID ya coincide con el vinculado (o la key está
+  // libre), porque el candado KEY_OTHER_DEVICE va antes.
+  //
+  // IMPORTANTE: NO se re-vincula en caliente. Si cambia la clave de hardware
+  // (reinstalación o equipo nuevo) el admin tiene que reiniciar el candado
+  // (desvincular la key). Si re-vinculáramos solo por coincidir el UDID, alguien
+  // que conozca el UDID podría secuestrar la licencia.
+  let sePubChanged = false;
+  if (sig.status === 'ok') {
+    if (!rec.sePub) {
+      rec.sePub = sig.pub; sePubChanged = true;   // primera vinculación (key nueva o migración)
+    } else if (rec.sePub !== sig.pub && mustSign) {
+      await ev(env, 'sig', `clave de dispositivo distinta · ${key} · ${udid.slice(0, 8)}…`);
+      return fail('DEVICE_CHANGED', 'Reinstalaste o cambiaste de equipo. Pide a soporte que reinicie el candado de tu key.', 403, { udid_status: u?.status });
+    }
+  }
+
   const info = { model: clip(b.model, 40), ios: clip(b.ios, 20), build: clip(b.build, 20) };
   const hwid = clip(String(b.hwid ?? '').replace(/[^A-Za-z0-9-]/g, ''), 64);
   if (!u) {
@@ -245,7 +342,7 @@ async function apiLogin(req, env, ctxw) {
   const genv = normEnv(b.game_env), envChange = !!genv && genv !== rec.device?.env;
   if (envChange) rec.device = { ...(rec.device || {}), env: genv };
   const first = !rec.activated, bind = !rec.udid;
-  if (first || bind || envChange || t - (rec.lastSeen || 0) > 10 * 60e3) {
+  if (first || bind || envChange || sePubChanged || t - (rec.lastSeen || 0) > 10 * 60e3) {
     if (first) rec.activated = t;
     if (bind) rec.udid = udid;
     if (first || bind) addHist(rec, 'app', `${first ? 'Activada' : 'Vinculada'} en ${info.model || 'iPhone'} · ${udid.slice(0, 8)}…`, t);
@@ -292,13 +389,20 @@ async function apiConfig(env) {
   return json({ success: true, data: { notice: noticeOf(cfg), whatsapp: cfg.whatsapp || '', maintenance: cfg.maintenance.on ? (cfg.maintenance.msg || 'Mantenimiento') : null, keys_paused: !!cfg.pauseAll.on, game: gameOf(cfg), app: appOf(cfg), files, modes: modesForClient(modes, files) } });
 }
 async function apiFile(req, env, id) {
-  let b; try { b = await req.json(); } catch { return fail('BAD_REQUEST', 'Solicitud inválida', 400); }
+  const rawBody = await req.text();
+  let b; try { b = JSON.parse(rawBody); } catch { return fail('BAD_REQUEST', 'Solicitud inválida', 400); }
+  const sig = await checkDeviceSig(req, rawBody, new URL(req.url).pathname);
   const key = normKey(b.key), udid = normUdid(b.udid);
   if (!RE_KEY.test(key) || !RE_UDID.test(udid)) return fail('UNAUTHORIZED', 'No autorizado', 401);
   if (!await hit(env, 'file:' + key, 120, 60)) return fail('RATE_LIMIT', 'Demasiadas descargas; intenta de nuevo en un momento.', 429);
   const rec = await getJSON(env, KP + key), u = await getJSON(env, UP + udid);
   if (!rec || !u || u.status === 'blocked' || u.status === 'rejected') return fail('UNAUTHORIZED', 'Key o dispositivo no autorizado', 401);
   const cfg = await getCfg(env);
+  // El payload inyectable solo se sirve a un dispositivo firmado y vinculado.
+  if (sigRequired(env, cfg)) {
+    if (sig.status !== 'ok') return fail('SIGNATURE_REQUIRED', 'Solicitud sin firma de dispositivo válida', 401, { sig_status: sig.status });
+    if (rec.sePub && rec.sePub !== sig.pub) return fail('DEVICE_MISMATCH', 'Archivo vinculado al Secure Enclave de otro dispositivo', 403);
+  }
   if (cfg.maintenance.on) return fail('MAINTENANCE', cfg.maintenance.msg || 'Servidor en mantenimiento', 503);
   if (cfg.pauseAll.on) return fail('KEY_PAUSED', 'Las keys están pausadas', 403);
   const vendor = rec.vendor ? await getJSON(env, VP + rec.vendor) : null;
@@ -1031,7 +1135,7 @@ const safeRet = s => /^\/keys(\/ver)?(\?[A-Za-z0-9=&%._~!'()*-]*)?$/.test(s) ? s
 function applyKeyAction(rec, a, me, t, o, ctx) {
   if (a === 'pause') { if (rec.paused) return { err: 'ya estaba pausada' }; setKeyPaused(rec, true, t); return 'pausada: su tiempo está congelado'; }
   if (a === 'resume') { if (!rec.paused) return { err: 'no estaba pausada' }; setKeyPaused(rec, false, t); return 'reanudada'; }
-  if (a === 'reset') { if (!rec.udid && !rec.hwid) return { err: 'no tenía dispositivo' }; rec.udid = ''; rec.hwid = ''; if (rec.device) delete rec.device.hwid; delete rec.shared; return 'liberada: se puede usar en otro iPhone'; }
+  if (a === 'reset') { if (!rec.udid && !rec.hwid && !rec.sePub) return { err: 'no tenía dispositivo' }; rec.udid = ''; rec.hwid = ''; if (rec.device) delete rec.device.hwid; delete rec.shared; delete rec.sePub; return 'liberada: se puede usar en otro iPhone'; }
   if (a === 'clear_shared') { if (!rec.shared) return { err: 'no tenía aviso' }; delete rec.shared; return 'aviso de otro iPhone quitado'; }
   if (a === 'add' && me.admin) {
     const days = o.days;

@@ -50,6 +50,12 @@ enum NyxelStringShield {
     static let headerSession: String =
         reveal([0x16, 0x54, 0x3c, 0x3f, 0x41, 0x00, 0x0d, 0x1a, 0x16, 0x05, 0x0b, 0x4f])
 
+    // Cabeceras de firma de dispositivo (Secure Enclave). No son secretas
+    // —viajan en claro en cada request— así que van en texto plano.
+    static let headerDevicePub = "X-NX-PK"   // clave pública X9.63 base64
+    static let headerDeviceSig = "X-NX-Sig"  // firma ECDSA DER base64
+    static let headerDeviceTs  = "X-NX-TS"   // timestamp ms (anti-replay)
+
     static func workerURL(_ host: String, path: String) -> URL? {
         URL(string: "https://" + host + path)
     }
